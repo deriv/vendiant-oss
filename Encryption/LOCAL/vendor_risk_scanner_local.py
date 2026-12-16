@@ -43,6 +43,7 @@ _DASHBOARD_DIR = os.path.join(_APP_ROOT, "Dashboard")
 if _DASHBOARD_DIR not in sys.path:
     sys.path.append(_DASHBOARD_DIR)
 from unified_scoring_config import get_unified_scoring, get_severity_weights
+from target_guard import assert_public_host
 
 # Configure logging with timestamped log files
 def setup_logging():
@@ -132,6 +133,10 @@ class VendorRiskScanner:
         basically the structure of how the report should look like
         """
         logger.info(f"Starting vendor risk scan for: {domain}")
+
+        # Refuse loopback, private, link-local and other non-public targets
+        # before testssl or any socket check connects (VND-03).
+        assert_public_host(domain)
         
         # Initialize results structure
         self.results[domain] = {

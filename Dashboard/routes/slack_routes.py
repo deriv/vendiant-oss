@@ -1,12 +1,22 @@
 import logging
 from typing import Any, Dict, Optional
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, field_validator
 from slack.slack_service import send_api_audit_log_alert
 
+try:
+    from Dashboard.internal_auth import require_signed_service_request
+except ImportError:
+    from internal_auth import require_signed_service_request
+
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/internal/slack", tags=["internal-slack"])
+# Internal only: every call must carry the API layer's signature (VND-02).
+router = APIRouter(
+    prefix="/internal/slack",
+    tags=["internal-slack"],
+    dependencies=[Depends(require_signed_service_request)],
+)
 
 
 class ApiAuditAlertPayload(BaseModel):

@@ -35,7 +35,9 @@ RUN mkdir -p .next && chown node:node /app .next
 USER node
 ENV NODE_ENV=development
 EXPOSE 3005
-CMD ["npm", "run", "dev", "--", "-H", "0.0.0.0"]
+# Inside the container next dev must listen on all interfaces so nginx can
+# reach it; docker-compose.dev.yml publishes the stack on loopback only.
+CMD ["npx", "next", "dev", "-p", "3005", "-H", "0.0.0.0"]
 
 # Rebuild the source code only when needed
 FROM base AS builder

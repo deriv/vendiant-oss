@@ -10,6 +10,7 @@ import {
 } from 'react';
 import type { UserRole } from './auth-config';
 import type { Permission } from './rbac';
+import { bindCacheToUser, clearAllCaches } from './cache';
 import { ROLE_PERMISSIONS } from './rbac';
 
 export interface UserInfo {
@@ -83,6 +84,11 @@ export function UserProvider({ user, children }: UserProviderProps) {
     setCurrent(user);
   }, [user]);
 
+  // Discard cache entries persisted for a different user (VND-15).
+  useEffect(() => {
+    bindCacheToUser(user.email);
+  }, [user.email]);
+
   const refreshPermissions = useCallback(async () => {
     if (!user.email) return;
     try {
@@ -134,6 +140,8 @@ export function UserProvider({ user, children }: UserProviderProps) {
  * session; the user re-authenticates with the identity provider on the next visit.
  */
 export function signOut(): void {
+  // Do not leave vendor data in localStorage on a shared browser (VND-15).
+  clearAllCaches();
   const logoutUrl = process.env.NEXT_PUBLIC_SSO_LOGOUT_URL;
   if (logoutUrl) {
     window.location.href = logoutUrl;

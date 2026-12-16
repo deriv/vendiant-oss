@@ -1,4 +1,5 @@
-FROM python:3.11-alpine AS base
+# Pinned by digest (VND-14); bump tag and digest together.
+FROM python:3.11.18-alpine@sha256:59604d75b47cfb5aa59c56705a74c886877b09a68f9f2b3e16e7b95a0d504a5d AS base
 
 # Create non-root user
 RUN addgroup -g 1001 -S appgroup && \

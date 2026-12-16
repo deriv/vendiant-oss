@@ -1,5 +1,7 @@
 # Nginx Reverse Proxy for Vendiant
-FROM nginxinc/nginx-unprivileged:1.25-alpine
+# nginx 1.30 is the current stable line; pinned by digest (VND-08). Bump both
+# the tag and digest together when rebuilding.
+FROM nginxinc/nginx-unprivileged:1.30.6-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03
 
 # Switch to root to install packages and set up directories
 USER root

@@ -7,7 +7,7 @@ import sys
 import os
 from dotenv import load_dotenv
 import logging
-from fastapi import FastAPI, Request, HTTPException, Body, Query
+from fastapi import FastAPI, Request, HTTPException, Body, Query, Depends
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -63,6 +63,23 @@ from incidents import query_incidents_json
 
 # Import audit logging functionality
 from audit_service import audit_service, log_user_action, log_request_action
+
+# Permission dependencies for the routes defined directly on the app (VND-04).
+# Each maps to the permission the equivalent route module already requires.
+from effective_permissions import require_permission, assert_all_routes_guarded
+from target_guard import UnsafeTargetError, normalize_hostname, is_within_domain, assert_not_private
+from input_validation import vendor_name_error
+PERM_VIEW_VENDORS = require_permission("view_vendors")
+PERM_ADD_VENDORS = require_permission("view_vendors", "add_vendors")
+PERM_MANAGE_VENDORS = require_permission("view_vendors", "manage_vendors")
+PERM_DELETE_VENDORS = require_permission("view_vendors", "delete_vendors")
+PERM_VIEW_SUBDOMAINS = require_permission("view_subdomains")
+PERM_ADD_SUBDOMAINS = require_permission("view_subdomains", "add_subdomains")
+PERM_MANAGE_ADDITIONAL_DOMAINS = require_permission("view_vendors", "manage_additional_domains")
+PERM_VIEW_REPORTS = require_permission("view_vendors", "view_vendor_reports")
+PERM_VIEW_SCANS = require_permission("view_security_scans")
+PERM_RUN_SCANS = require_permission("run_full_scans")
+PERM_ADMIN = require_permission("view_admin_features")
 
 # Load environment variables from the root .env file
 env_path = app_join('.env')
@@ -521,12 +538,12 @@ async def health_check():
         'timestamp': datetime.now().isoformat()
     }
 
-@app.get('/api/vendors')
+@app.get('/api/vendors', dependencies=[Depends(PERM_VIEW_VENDORS)])
 async def get_vendors():
     """Get all vendors"""
     return {'vendors': get_vendors_cached()}
 
-@app.get('/api/vendors/{vendor_id}')
+@app.get('/api/vendors/{vendor_id}', dependencies=[Depends(PERM_VIEW_VENDORS)])
 async def get_vendor(vendor_id: int):
     """Get specific vendor by ID"""
     vendors_list = get_vendors_cached()
@@ -535,7 +552,7 @@ async def get_vendor(vendor_id: int):
         return {'vendor': vendor}
     raise HTTPException(status_code=404, detail='Vendor not found')
 
-@app.post('/api/vendors/reload')
+@app.post('/api/vendors/reload', dependencies=[Depends(PERM_VIEW_VENDORS)])
 async def reload_vendors():
     """Reload vendors from PostgreSQL database"""
     try:
@@ -558,7 +575,7 @@ async def reload_vendors():
         )
 
 
-@app.post('/api/vendors/add')
+@app.post('/api/vendors/add', dependencies=[Depends(PERM_ADD_VENDORS)])
 async def add_vendor(data: dict = Body(...)):
     """Add a new vendor to the database"""
     try:
@@ -595,6 +612,9 @@ async def add_vendor(data: dict = Body(...)):
                 status_code=400,
                 detail='Vendor name is required'
             )
+        name_error = vendor_name_error(vendor_name)
+        if name_error:
+            raise HTTPException(status_code=400, detail=name_error)
         
         if not domain:
             logging.warning("Domain is missing")
@@ -615,6 +635,17 @@ async def add_vendor(data: dict = Body(...)):
             raise HTTPException(
                 status_code=400,
                 detail='Invalid domain format. Supported formats: example.com, example.co.uk, etc.'
+            )
+
+        # A vendor domain is scanned automatically, so refuse one that points
+        # at loopback, a private network or the metadata server (VND-05),
+        # e.g. 127-0-0-1.nip.io, which passes the format check above.
+        try:
+            assert_not_private(domain)
+        except UnsafeTargetError:
+            raise HTTPException(
+                status_code=400,
+                detail='Domain resolves to a private or reserved address and cannot be scanned'
             )
         
         # Add vendor using database service
@@ -712,18 +743,35 @@ async def add_vendor(data: dict = Body(...)):
             detail=f'Server error: {str(e)}'
         )
 
-@app.delete('/api/vendors/{vendor_id}')
-async def delete_vendor(vendor_id: int):
+@app.delete('/api/vendors/{vendor_id}', dependencies=[Depends(PERM_DELETE_VENDORS)])
+async def delete_vendor(vendor_id: int, request: Request):
     """Delete a vendor from the database"""
     try:
         logging.info(f"Received request to delete vendor with ID: {vendor_id}")
-        
+
+        # Capture what is being deleted before it is gone, for the audit row.
+        vendor = next((v for v in get_vendors_cached() if v.get('id') == vendor_id), None)
+
         # Delete the vendor using the database service
         success = delete_vendor_by_id(vendor_id)
         
         if success:
             # Invalidate the vendor cache to force reload
             invalidate_vendors_cache()
+
+            # Vendor delete cascades to subdomains, scores, vulnerabilities and
+            # news, so it must leave an audit row (VND-04).
+            log_request_action(
+                request,
+                action='DELETE',
+                resource_type='vendor',
+                resource_id=str(vendor_id),
+                details={
+                    'vendor_id': vendor_id,
+                    'name': vendor.get('name') if vendor else None,
+                    'domain': vendor.get('domain') if vendor else None,
+                },
+            )
             
             logging.info(f"Successfully deleted vendor with ID: {vendor_id}")
             return {
@@ -746,7 +794,7 @@ async def delete_vendor(vendor_id: int):
             detail=f'Server error: {str(e)}'
         )
 
-@app.post('/api/vendors/refresh-scores')
+@app.post('/api/vendors/refresh-scores', dependencies=[Depends(PERM_MANAGE_VENDORS)])
 async def refresh_vendor_scores():
     """Refresh security scores for all vendors using unified scoring system"""
     try:
@@ -804,7 +852,7 @@ async def refresh_vendor_scores():
             detail=f'Failed to refresh scores: {str(e)}'
         )
 
-@app.post('/api/vendors/{vendor_id}/refresh-score')
+@app.post('/api/vendors/{vendor_id}/refresh-score', dependencies=[Depends(PERM_MANAGE_VENDORS)])
 async def refresh_vendor_score(vendor_id: int):
     """Refresh security score for a specific vendor using unified scoring system"""
     try:
@@ -873,7 +921,7 @@ async def refresh_vendor_score(vendor_id: int):
 
 
 
-@app.post('/api/subdomains/discover-async')
+@app.post('/api/subdomains/discover-async', dependencies=[Depends(PERM_RUN_SCANS)])
 async def discover_subdomains_async(data: dict = Body(...)):
     """Start asynchronous subdomain discovery for a given domain"""
     try:
@@ -980,7 +1028,7 @@ async def discover_subdomains_async(data: dict = Body(...)):
         )
 
 
-@app.get('/api/subdomains/discover-status/{scan_id}')
+@app.get('/api/subdomains/discover-status/{scan_id}', dependencies=[Depends(PERM_VIEW_SCANS)])
 async def get_subdomain_discovery_status(scan_id: str):
     """Get the status of an ongoing subdomain discovery scan"""
     try:
@@ -996,7 +1044,7 @@ async def get_subdomain_discovery_status(scan_id: str):
         logging.error(f"Error getting subdomain scan status: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.post('/api/subdomains/discover-stop/{scan_id}')
+@app.post('/api/subdomains/discover-stop/{scan_id}', dependencies=[Depends(PERM_RUN_SCANS)])
 async def stop_subdomain_discovery(scan_id: str):
     """Stop an ongoing subdomain discovery scan"""
     try:
@@ -1018,7 +1066,7 @@ async def stop_subdomain_discovery(scan_id: str):
         logging.error(f"Error stopping subdomain scan: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.post('/api/subdomains/add')
+@app.post('/api/subdomains/add', dependencies=[Depends(PERM_ADD_SUBDOMAINS)])
 async def add_subdomains_to_existing(data: dict = Body(...)):
     """Add new subdomains to existing subdomain list for a domain"""
     try:
@@ -1074,7 +1122,7 @@ async def add_subdomains_to_existing(data: dict = Body(...)):
             detail=f'Failed to add subdomains: {str(e)}'
         )
 
-@app.get('/api/subdomains/check/{domain}')
+@app.get('/api/subdomains/check/{domain}', dependencies=[Depends(PERM_VIEW_SUBDOMAINS)])
 async def check_subdomains_status(domain: str):
     """Check if a domain has subdomains in the database and provide recommendations"""
     try:
@@ -1124,7 +1172,7 @@ async def check_subdomains_status(domain: str):
         logging.error(f"Error checking subdomain status for {domain}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.post('/api/vendors/{vendor_id}/subdomains/manual')
+@app.post('/api/vendors/{vendor_id}/subdomains/manual', dependencies=[Depends(PERM_ADD_SUBDOMAINS)])
 async def add_manual_subdomain(vendor_id: int, data: dict = Body(...)):
     """Add a manual subdomain for a specific vendor that persists through rediscovery"""
     try:
@@ -1151,11 +1199,22 @@ async def add_manual_subdomain(vendor_id: int, data: dict = Body(...)):
         subdomain = subdomain.lower()
         subdomain = subdomain.replace('https://', '').replace('http://', '').replace('www.', '').split('/')[0]
         
-        # Validate subdomain format (basic validation)
-        if not subdomain or '.' not in subdomain:
+        # A manual subdomain is scanned on every later scan of this vendor, so
+        # it must be a host name under one of the vendor's own registered
+        # domains: no IP literal, port or outside host (VND-05).
+        try:
+            subdomain = normalize_hostname(subdomain)
+        except UnsafeTargetError:
             raise HTTPException(
                 status_code=400,
-                detail='Invalid subdomain format'
+                detail='Invalid subdomain format: enter a host name such as app.example.com'
+            )
+        extra = get_vendor_additional_domains(vendor_id)
+        vendor_domains = [domain] + list((extra or {}).get('additional_domains') or [])
+        if not any(is_within_domain(subdomain, d) for d in vendor_domains if d):
+            raise HTTPException(
+                status_code=400,
+                detail=f'Subdomain must be under the vendor\'s domain ({domain})'
             )
         
         # Check if subdomain already exists
@@ -1212,7 +1271,7 @@ async def add_manual_subdomain(vendor_id: int, data: dict = Body(...)):
         )
 
 
-@app.get('/api/subdomains/{domain}')
+@app.get('/api/subdomains/{domain}', dependencies=[Depends(PERM_VIEW_SUBDOMAINS)])
 async def get_subdomains_by_domain(domain: str):
     """Get stored subdomains for a domain from database"""
     try:
@@ -1257,7 +1316,7 @@ async def get_subdomains_by_domain(domain: str):
         logging.error(f"Error getting subdomains for {domain}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.get('/api/vendors/{vendor_id}/subdomains')
+@app.get('/api/vendors/{vendor_id}/subdomains', dependencies=[Depends(PERM_VIEW_SUBDOMAINS)])
 async def get_subdomains_by_vendor_id(vendor_id: int):
     """Get all subdomains for a specific vendor"""
     try:
@@ -1276,7 +1335,7 @@ async def get_subdomains_by_vendor_id(vendor_id: int):
         logging.error(f"Error getting subdomains for vendor {vendor_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.get('/api/vendors/{vendor_id}/additional-domains')
+@app.get('/api/vendors/{vendor_id}/additional-domains', dependencies=[Depends(PERM_VIEW_VENDORS)])
 async def get_vendor_additional_domains_api(vendor_id: int):
     """Get additional domains for a vendor"""
     try:
@@ -1302,7 +1361,7 @@ async def get_vendor_additional_domains_api(vendor_id: int):
         logging.error(f"Error getting additional domains for vendor {vendor_id}: {e}")
         raise HTTPException(status_code=500, detail=f'Server error: {str(e)}')
 
-@app.post('/api/vendors/{vendor_id}/additional-domains')
+@app.post('/api/vendors/{vendor_id}/additional-domains', dependencies=[Depends(PERM_MANAGE_ADDITIONAL_DOMAINS)])
 async def add_additional_domain_api(vendor_id: int, data: dict = Body(...)):
     """Add an additional domain to a vendor"""
     try:
@@ -1311,7 +1370,14 @@ async def add_additional_domain_api(vendor_id: int, data: dict = Body(...)):
         if not data or 'domain' not in data:
             raise HTTPException(status_code=400, detail='Domain is required')
         
-        new_domain = data['domain']
+        # Additional domains are scanned like the primary one (VND-05).
+        try:
+            new_domain = normalize_hostname(
+                str(data['domain']).strip().replace('https://', '').replace('http://', '').split('/')[0]
+            )
+            assert_not_private(new_domain)
+        except UnsafeTargetError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
         result = add_additional_domain_to_vendor(vendor_id, new_domain)
         
         if result['success']:
@@ -1330,7 +1396,7 @@ async def add_additional_domain_api(vendor_id: int, data: dict = Body(...)):
         logging.error(f"Error adding additional domain to vendor {vendor_id}: {e}")
         raise HTTPException(status_code=500, detail=f'Server error: {str(e)}')
 
-@app.delete('/api/vendors/{vendor_id}/additional-domains/{domain}')
+@app.delete('/api/vendors/{vendor_id}/additional-domains/{domain}', dependencies=[Depends(PERM_MANAGE_ADDITIONAL_DOMAINS)])
 async def remove_additional_domain_api(vendor_id: int, domain: str):
     """Remove an additional domain from a vendor"""
     try:
@@ -1355,7 +1421,7 @@ async def remove_additional_domain_api(vendor_id: int, domain: str):
         raise HTTPException(status_code=500, detail=f'Server error: {str(e)}')
 
 
-@app.post('/api/vulnerabilities/scan')
+@app.post('/api/vulnerabilities/scan', dependencies=[Depends(PERM_RUN_SCANS)])
 async def start_vulnerability_scan(data: dict = Body(...)):
     """Start a vulnerability scan for a domain"""
     try:
@@ -1636,7 +1702,7 @@ async def start_vulnerability_scan(data: dict = Body(...)):
         raise HTTPException(status_code=500, detail=f'Vulnerability scan failed: {str(e)}')
 
 
-@app.post('/api/reputation/scan')
+@app.post('/api/reputation/scan', dependencies=[Depends(PERM_RUN_SCANS)])
 async def start_reputation_scan(data: dict = Body(...)):
     """Start a domain reputation scan"""
     try:
@@ -1768,7 +1834,7 @@ async def start_reputation_scan(data: dict = Body(...)):
         )
 
 
-@app.post('/api/network/scan')
+@app.post('/api/network/scan', dependencies=[Depends(PERM_RUN_SCANS)])
 async def start_network_scan(data: dict = Body(...)):
     """Start a network ports scan"""
     try:
@@ -1816,7 +1882,7 @@ async def start_network_scan(data: dict = Body(...)):
         logging.error(f"Error starting network scan: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.get('/api/network/scan/{scan_id}/status')
+@app.get('/api/network/scan/{scan_id}/status', dependencies=[Depends(PERM_VIEW_SCANS)])
 async def get_network_scan_status(scan_id: str):
     """Get the status of a network scan"""
     try:
@@ -1833,7 +1899,7 @@ async def get_network_scan_status(scan_id: str):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.post('/api/encryption/scan')
+@app.post('/api/encryption/scan', dependencies=[Depends(PERM_RUN_SCANS)])
 async def start_encryption_scan(data: dict = Body(...)):
     """Start an encryption scan for a domain"""
     try:
@@ -2347,7 +2413,7 @@ def run_encryption_scan_async(scan_id, domain):
         })
 
 
-@app.get('/api/encryption/scan/{scan_id}/status')
+@app.get('/api/encryption/scan/{scan_id}/status', dependencies=[Depends(PERM_VIEW_SCANS)])
 async def get_encryption_scan_status(scan_id: str):
     """Get the status of an encryption scan"""
     try:
@@ -2364,7 +2430,7 @@ async def get_encryption_scan_status(scan_id: str):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.get('/api/dashboard/stats')
+@app.get('/api/dashboard/stats', dependencies=[Depends(PERM_VIEW_VENDORS)])
 async def get_dashboard_stats():
     """Get real-time dashboard statistics from cache/database"""
     try:
@@ -2410,7 +2476,7 @@ async def get_dashboard_stats():
         }
 
 # Removed file parsing functions - all scans now use database-only storage
-@app.get('/api/dashboard/recent-scans')
+@app.get('/api/dashboard/recent-scans', dependencies=[Depends(PERM_VIEW_VENDORS)])
 async def get_recent_scans():
     """Get recent scan results from database showing latest unique domain+scan_type combinations"""
     try:
@@ -2763,7 +2829,7 @@ def stop_active_scan(scan_id):
         return True
     return False
 
-@app.post('/api/dns/scan')
+@app.post('/api/dns/scan', dependencies=[Depends(PERM_RUN_SCANS)])
 async def start_dns_scan(data: dict = Body(...)):
     """Start a DNS security scan (async like network scan)"""
     try:
@@ -2811,7 +2877,7 @@ async def start_dns_scan(data: dict = Body(...)):
         logging.error(f"Error starting DNS security scan: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.get('/api/dns/scan/{scan_id}/status')
+@app.get('/api/dns/scan/{scan_id}/status', dependencies=[Depends(PERM_VIEW_SCANS)])
 async def get_dns_scan_status(scan_id: str):
     """Get the status of a DNS security scan"""
     try:
@@ -3008,7 +3074,7 @@ def run_dns_scan_api(scan_id, domain):
             active_vulnerability_scans[scan_id]['logs'].append(f'DNS scan failed: {str(e)}')
 
 
-@app.post('/api/vulnerabilities/cleanup-duplicates')
+@app.post('/api/vulnerabilities/cleanup-duplicates', dependencies=[Depends(PERM_ADMIN)])
 async def cleanup_vulnerabilities(request: Request, data: dict = Body(default={})):
     """Clean up duplicate vulnerabilities from the database"""
     try:
@@ -3060,7 +3126,7 @@ async def cleanup_vulnerabilities(request: Request, data: dict = Body(default={}
         )
 
 
-@app.get('/api/vulnerabilities-db/{domain}')
+@app.get('/api/vulnerabilities-db/{domain}', dependencies=[Depends(PERM_VIEW_REPORTS)])
 async def get_domain_vulnerabilities(domain: str, category: Optional[str] = Query(default=None)):
     """Get all vulnerabilities for a domain from database"""
     try:
@@ -3075,7 +3141,7 @@ async def get_domain_vulnerabilities(domain: str, category: Optional[str] = Quer
         logging.error(f"Error retrieving vulnerabilities for {domain}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.get('/api/vulnerabilities/report/{domain}')
+@app.get('/api/vulnerabilities/report/{domain}', dependencies=[Depends(PERM_VIEW_REPORTS)])
 async def get_vulnerability_report(domain: str, include_incidents: str = Query(default='false')):
     """Get comprehensive vulnerability report for a domain and its subdomains"""
     try:
@@ -3199,7 +3265,7 @@ async def get_vulnerability_report(domain: str, include_incidents: str = Query(d
             detail=f'Failed to generate vulnerability report: {str(e)}'
         )
 
-@app.get('/api/vulnerabilities/report/{domain}/incidents')
+@app.get('/api/vulnerabilities/report/{domain}/incidents', dependencies=[Depends(PERM_VIEW_REPORTS)])
 async def get_vulnerability_report_incidents(domain: str, months: int = Query(default=12)):
     """Get incidents and news data for a domain"""
     try:
@@ -3239,7 +3305,7 @@ async def get_vulnerability_report_incidents(domain: str, months: int = Query(de
             detail=f'Failed to fetch incidents: {str(e)}'
         )
 
-@app.get('/api/scores/{domain}/{score_category}')
+@app.get('/api/scores/{domain}/{score_category}', dependencies=[Depends(PERM_VIEW_VENDORS)])
 async def get_domain_scores_by_category(domain: str, score_category: str):
     """Get scores for a domain filtered by category"""
     try:
@@ -3255,7 +3321,7 @@ async def get_domain_scores_by_category(domain: str, score_category: str):
         logging.error(f"Error retrieving {score_category} scores for {domain}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.post('/api/email/scan')
+@app.post('/api/email/scan', dependencies=[Depends(PERM_RUN_SCANS)])
 async def start_email_scan(data: dict = Body(...)):
     """Start an email security scan"""
     try:
@@ -3414,7 +3480,7 @@ async def start_email_scan(data: dict = Body(...)):
         )
 
 
-@app.post('/api/vendors/{vendor_id}/overall-score')
+@app.post('/api/vendors/{vendor_id}/overall-score', dependencies=[Depends(PERM_MANAGE_VENDORS)])
 async def post_vendor_overall_score(vendor_id: int):
     """Recalculate the overall weighted score for a vendor AND persist it.
 
@@ -3427,7 +3493,7 @@ async def post_vendor_overall_score(vendor_id: int):
     return await _calculate_vendor_overall_score(vendor_id, persist=True)
 
 
-@app.get('/api/vendors/{vendor_id}/overall-score')
+@app.get('/api/vendors/{vendor_id}/overall-score', dependencies=[Depends(PERM_VIEW_VENDORS)])
 async def get_vendor_overall_score(vendor_id: int):
     """Read-only overall score: identical computation, no database write."""
     return await _calculate_vendor_overall_score(vendor_id, persist=False)
@@ -3591,7 +3657,7 @@ async def _calculate_vendor_overall_score(vendor_id: int, persist: bool = False)
             detail=f'Failed to calculate overall score: {str(e)}'
         )
 
-@app.post('/api/vendors/comparison-scores')
+@app.post('/api/vendors/comparison-scores', dependencies=[Depends(PERM_VIEW_VENDORS)])
 async def get_vendor_comparison_scores(data: dict = Body(...)):
     """Get detailed scores for vendor comparison"""
     try:
@@ -3663,7 +3729,7 @@ async def get_vendor_comparison_scores(data: dict = Body(...)):
             detail=f'Failed to get vendor comparison scores: {str(e)}'
         )
 
-@app.post('/api/vendors/recalculate-all-scores')
+@app.post('/api/vendors/recalculate-all-scores', dependencies=[Depends(PERM_RUN_SCANS)])
 async def recalculate_all_vendor_scores():
     """Recalculate overall scores for all vendors using unified scoring system"""
     try:
@@ -3704,7 +3770,7 @@ async def recalculate_all_vendor_scores():
             detail=f'Failed to recalculate scores: {str(e)}'
         )
 
-@app.post('/api/background-scan/start')
+@app.post('/api/background-scan/start', dependencies=[Depends(PERM_RUN_SCANS)])
 async def start_background_full_scan(data: dict = Body(default={})):
     """Start a background full scan for all domains, filtered domains, or a specific domain"""
     try:
@@ -3717,6 +3783,14 @@ async def start_background_full_scan(data: dict = Body(default={})):
         
         # Determine scan type and validate checkpoint usage
         if domain:
+            # Refuse a host that is not a plain name or that points at a
+            # private or reserved address (VND-05). This also covers the
+            # public API's /vendiant/domain/{domain}/fullscan.
+            try:
+                domain = normalize_hostname(domain)
+                assert_not_private(domain)
+            except UnsafeTargetError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
             scan_type = "single"
             # Single domain scans don't use checkpoints or filters
             checkpoint_vendor = ''
@@ -3798,6 +3872,8 @@ async def start_background_full_scan(data: dict = Body(default={})):
             'scan_type': scan_type
         }
         
+    except HTTPException:
+        raise
     except Exception as e:
         logging.error(f"Error starting background full scan: {str(e)}")
         raise HTTPException(
@@ -3805,7 +3881,7 @@ async def start_background_full_scan(data: dict = Body(default={})):
             detail=f'Failed to start background scan: {str(e)}'
         )
 
-@app.get('/api/background-scan/status/{job_id}')
+@app.get('/api/background-scan/status/{job_id}', dependencies=[Depends(PERM_VIEW_VENDORS)])
 async def get_background_scan_status(job_id: str):
     """Get the status of a background scan job"""
     try:
@@ -3861,7 +3937,7 @@ async def get_background_scan_status(job_id: str):
             detail=f'Failed to get scan status: {str(e)}'
         )
 
-@app.get('/api/background-scan/resume-info')
+@app.get('/api/background-scan/resume-info', dependencies=[Depends(PERM_VIEW_VENDORS)])
 async def get_resume_scan_info():
     """Get information about where to resume the last full_scan_all"""
     try:
@@ -3873,7 +3949,7 @@ async def get_resume_scan_info():
         logging.error(f"Error in resume scan info endpoint: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Failed to get resume info: {str(e)}")
 
-@app.get('/api/background-scan/list')
+@app.get('/api/background-scan/list', dependencies=[Depends(PERM_VIEW_VENDORS)])
 async def list_background_scans():
     """List all background scan jobs"""
     try:
@@ -3917,7 +3993,7 @@ async def list_background_scans():
             detail=f'Failed to list background scans: {str(e)}'
         )
 
-@app.post('/api/background-scan/cancel/{job_id}')
+@app.post('/api/background-scan/cancel/{job_id}', dependencies=[Depends(PERM_RUN_SCANS)])
 async def cancel_background_scan(job_id: str):
     """Cancel a running background scan job"""
     try:
@@ -5075,6 +5151,15 @@ async def apply_db_migrations_on_startup() -> None:
 
 from routes.background_scan_scheduler import register_auto_full_scan_on_startup
 register_auto_full_scan_on_startup(app, background_jobs, run_background_full_scan_all_domains)
+
+# Every route must carry a permission (or signed-request) dependency. These
+# are the deliberate exceptions: liveness probes and the caller's own
+# permission lookup, which any signed-in user needs.
+assert_all_routes_guarded(app, allow_unguarded={
+    "GET /",
+    "GET /health",
+    "GET /api/me/permissions",
+})
 
 
 if __name__ == '__main__':

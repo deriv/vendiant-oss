@@ -11,7 +11,13 @@ import logging
 from fastapi import APIRouter, Request, status
 from fastapi.responses import JSONResponse
 
-from auth.breach_monitor_webhook_auth import verify_breach_monitor_webhook_request, webhook_json_response
+from auth.breach_monitor_webhook_auth import (
+    body_too_large_response,
+    declared_body_too_large,
+    read_body_capped,
+    verify_breach_monitor_webhook_auth,
+    webhook_json_response,
+)
 from utils.backend_client import BackendAPIError, get_backend_client
 
 logger = logging.getLogger(__name__)
@@ -31,14 +37,24 @@ async def breach_monitor_webhook(request: Request) -> JSONResponse:
     (create under Settings → API Keys → Breach Monitor webhook only):
     ``X-API-Key: vnd_...`` or ``Authorization: Bearer vnd_...``
     """
-    body = await request.body()
-    # verify_breach_monitor_webhook_request does a synchronous DB round-trip + Argon2id
+    # Order matters (VND-16): reject an oversized declared length, then
+    # authenticate from headers alone, and only then read the body with a
+    # running cap. An unauthenticated caller can no longer make this process
+    # buffer a large body.
+    if declared_body_too_large(request):
+        return body_too_large_response()
+
+    # verify_breach_monitor_webhook_auth does a synchronous DB round-trip + Argon2id
     # verify (see auth/breach_monitor_webhook_auth.py). Run it off the event loop so a
     # burst of webhook deliveries can't serialize behind each other and stall
     # every other in-flight request on this single-worker process.
-    auth_error = await asyncio.to_thread(verify_breach_monitor_webhook_request, request, body)
+    auth_error = await asyncio.to_thread(verify_breach_monitor_webhook_auth, request)
     if auth_error is not None:
         return auth_error
+
+    body = await read_body_capped(request)
+    if body is None:
+        return body_too_large_response()
 
     if not body:
         return webhook_json_response(

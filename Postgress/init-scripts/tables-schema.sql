@@ -123,7 +123,7 @@ CREATE TABLE IF NOT EXISTS api_credentials (
     last_accessed TIMESTAMP WITHOUT TIME ZONE,
     expires_at TIMESTAMP WITHOUT TIME ZONE,
     created_by VARCHAR(255),
-    config JSONB DEFAULT '{}'::jsonb,
+    finegrained_scopes JSONB,
     -- Merged group information
     group_name VARCHAR(120) NOT NULL DEFAULT 'read_only',
     assigned_at TIMESTAMP WITHOUT TIME ZONE DEFAULT CURRENT_TIMESTAMP,

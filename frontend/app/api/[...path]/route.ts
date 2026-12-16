@@ -21,7 +21,32 @@ function getApiCorsAllowOrigin(): string {
     : 'http://localhost:3005';
 }
 
-async function forwardRequest(request: NextRequest, path: string) {
+/**
+ * Build the backend path from the decoded route segments. A segment that is a
+ * dot segment or contains a separator would let fetch() resolve the target
+ * outside /api (VND-01), so it is refused; the rest are re-encoded.
+ */
+function buildBackendPath(segments: string[]): string | null {
+  for (const segment of segments) {
+    if (
+      segment === '' ||
+      segment === '.' ||
+      segment === '..' ||
+      segment.includes('/') ||
+      segment.includes('\\')
+    ) {
+      return null;
+    }
+  }
+  return segments.map((segment) => encodeURIComponent(segment)).join('/');
+}
+
+async function forwardRequest(request: NextRequest, segments: string[]) {
+  const path = buildBackendPath(segments);
+  if (path === null) {
+    return NextResponse.json({ error: 'Bad request' }, { status: 400 });
+  }
+
   const identity = await getTrustedIdentity(request);
   if (!identity) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
@@ -156,7 +181,7 @@ export async function GET(
   context: { params: Promise<{ path: string[] }> },
 ) {
   const params = await context.params;
-  return forwardRequest(request, params.path.join('/'));
+  return forwardRequest(request, params.path);
 }
 
 export async function POST(
@@ -164,7 +189,7 @@ export async function POST(
   context: { params: Promise<{ path: string[] }> },
 ) {
   const params = await context.params;
-  return forwardRequest(request, params.path.join('/'));
+  return forwardRequest(request, params.path);
 }
 
 export async function PUT(
@@ -172,7 +197,7 @@ export async function PUT(
   context: { params: Promise<{ path: string[] }> },
 ) {
   const params = await context.params;
-  return forwardRequest(request, params.path.join('/'));
+  return forwardRequest(request, params.path);
 }
 
 export async function DELETE(
@@ -180,7 +205,7 @@ export async function DELETE(
   context: { params: Promise<{ path: string[] }> },
 ) {
   const params = await context.params;
-  return forwardRequest(request, params.path.join('/'));
+  return forwardRequest(request, params.path);
 }
 
 export async function PATCH(
@@ -188,7 +213,7 @@ export async function PATCH(
   context: { params: Promise<{ path: string[] }> },
 ) {
   const params = await context.params;
-  return forwardRequest(request, params.path.join('/'));
+  return forwardRequest(request, params.path);
 }
 
 export async function OPTIONS() {

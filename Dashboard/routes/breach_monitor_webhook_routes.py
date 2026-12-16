@@ -6,7 +6,7 @@ import asyncio
 import logging
 from typing import Any, Dict
 
-from fastapi import APIRouter, BackgroundTasks, Body, status
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, status
 from fastapi.responses import JSONResponse
 
 try:
@@ -14,9 +14,19 @@ try:
 except ImportError:
     from breach_monitor_webhook import process_breach_monitor_webhook_payload
 
+try:
+    from Dashboard.internal_auth import require_signed_service_request
+except ImportError:
+    from internal_auth import require_signed_service_request
+
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/internal/breach-monitor", tags=["internal-breach-monitor"])
+# Internal only: every call must carry the API layer's signature (VND-02).
+router = APIRouter(
+    prefix="/internal/breach-monitor",
+    tags=["internal-breach-monitor"],
+    dependencies=[Depends(require_signed_service_request)],
+)
 
 
 def _internal_webhook_response(
@@ -40,7 +50,7 @@ async def ingest_breach_monitor_webhook(
 ) -> JSONResponse:
     """
     Persist Breach Monitor callback data and fire Slack alerts for new UIDs.
-    Not exposed publicly; the API layer proxies authenticated requests here.
+    Not exposed publicly; the API layer proxies authenticated, signed requests here.
 
     Processing (sync DB upsert) runs in a worker thread via ``asyncio.to_thread``
     so a burst of concurrent webhook deliveries doesn't serialize behind each

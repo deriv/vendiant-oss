@@ -1464,7 +1464,7 @@ async def bulk_unmark_breach_monitor_breaches_false_positive(
     return {"status": 200, "message": f"{updated} breach(es) reopened as active", "updated": updated}
 
 
-@router.get("/config")
+@router.get("/config", dependencies=[Depends(require_internal_breach_access)])
 async def breach_monitor_config() -> Dict[str, Any]:
     """Non-secret configuration the dashboard needs: employee domains for the org filter."""
     from breach_monitor_export import EMPLOYEE_EMAIL_DOMAINS
@@ -1475,7 +1475,7 @@ async def breach_monitor_config() -> Dict[str, Any]:
     }
 
 
-@router.get("/health")
+@router.get("/health", dependencies=[Depends(require_internal_breach_access)])
 async def breach_monitor_health() -> Dict[str, Any]:
     """
     Health check for Breach Monitor data availability

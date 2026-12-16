@@ -13,6 +13,9 @@ interface CacheConfig {
   enablePersistence: boolean; // Whether to use localStorage
 }
 
+const CACHE_OWNER_KEY = 'cache_owner';
+const instances: CacheService[] = [];
+
 class CacheService {
   private memoryCache = new Map<string, CacheItem<any>>();
   private config: CacheConfig;
@@ -24,6 +27,7 @@ class CacheService {
       enablePersistence: true,
       ...config
     };
+    instances.push(this);
   }
 
   private isExpired(item: CacheItem<any>): boolean {
@@ -248,6 +252,40 @@ export const certificationCache = new CacheService({
   maxMemorySize: 500,
   enablePersistence: true
 });
+
+/**
+ * Remove every cached item, in memory and in localStorage. Called on sign-out
+ * so vendor data does not stay in a shared browser (VND-15).
+ */
+export function clearAllCaches(): void {
+  for (const instance of instances) {
+    instance.clear();
+  }
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.removeItem(CACHE_OWNER_KEY);
+    } catch {
+      // Storage unavailable: nothing persisted to clear.
+    }
+  }
+}
+
+/**
+ * Tie persisted cache entries to the signed-in user. If the browser holds
+ * entries written for someone else, they are discarded before use (VND-15).
+ */
+export function bindCacheToUser(email: string): void {
+  if (typeof window === 'undefined' || !email) return;
+  const owner = email.trim().toLowerCase();
+  try {
+    if (localStorage.getItem(CACHE_OWNER_KEY) !== owner) {
+      clearAllCaches();
+      localStorage.setItem(CACHE_OWNER_KEY, owner);
+    }
+  } catch {
+    // Storage unavailable: the memory cache is per page load anyway.
+  }
+}
 
 // Export the main cache service class
 export default CacheService; 

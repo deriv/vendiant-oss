@@ -7,6 +7,7 @@ Monitors Have I Been Pwned RSS feed and compares breaches against vendor databas
 
 import urllib.request
 import urllib.parse
+from urllib.parse import urlparse
 import xml.etree.ElementTree as ET
 import re
 from datetime import datetime
@@ -90,7 +91,8 @@ class HaveIBeenPwnedChecker:
                     # Test the connection
                     conn = psycopg2.connect(self.database_url)
                     conn.close()
-                    logger.info(f"Using DATABASE_URL: {self.database_url}")
+                    # Log the host only, never the connection string (VND-15).
+                    logger.info("Using DATABASE_URL (host: %s)", urlparse(self.database_url).hostname or "unknown")
                     return
             except Exception as e:
                 logger.warning(f"DATABASE_URL connection failed: {e}")
@@ -147,11 +149,9 @@ class HaveIBeenPwnedChecker:
             
             req = urllib.request.Request(self.hibp_rss_url, headers=headers)
             
-            # Create SSL context that doesn't verify certificates (for RSS feeds)
+            # Default context: certificates and host names are verified (VND-10).
             ssl_context = ssl.create_default_context()
             ssl_context.minimum_version = ssl.TLSVersion.TLSv1_2
-            ssl_context.check_hostname = False
-            ssl_context.verify_mode = ssl.CERT_NONE
             
             with urllib.request.urlopen(req, timeout=30, context=ssl_context) as response:
                 xml_content = response.read().decode('utf-8')

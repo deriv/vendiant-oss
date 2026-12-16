@@ -5779,10 +5779,12 @@ const Dashboard = () => {
             <i className="fas fa-sync-alt"></i>
             Reload Vendors
           </button>
-          <button className="btn btn-secondary" onClick={refreshVendorScores}>
-            <i className="fas fa-chart-bar"></i>
-            Refresh Scores
-          </button>
+          <PermissionGate permission="manage_vendors">
+            <button className="btn btn-secondary" onClick={refreshVendorScores}>
+              <i className="fas fa-chart-bar"></i>
+              Refresh Scores
+            </button>
+          </PermissionGate>
           <PermissionGate permission="run_full_scans">
             <button
               className={`btn btn-warning ${isBackgroundScanRunning ? 'btn-disabled' : ''}`}
@@ -6193,12 +6195,14 @@ const Dashboard = () => {
             </div>
 
             <div className="vendor-actions">
-              <button
-                className="btn btn-outline"
-                onClick={() => refreshVendorScore(vendor.id)}
-              >
-                <i className="fas fa-sync-alt"></i> Refresh Score
-              </button>
+              <PermissionGate permission="manage_vendors">
+                <button
+                  className="btn btn-outline"
+                  onClick={() => refreshVendorScore(vendor.id)}
+                >
+                  <i className="fas fa-sync-alt"></i> Refresh Score
+                </button>
+              </PermissionGate>
               <PermissionGate permission="run_full_scans">
                 <button
                   className="btn btn-secondary"
