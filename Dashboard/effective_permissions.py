@@ -215,8 +215,21 @@ def request_has_permission(request: Request, permission: str) -> bool:
 def require_permission(*required: str):
     """FastAPI dependency factory: caller must have all listed permissions."""
 
+    unknown = [p for p in required if p not in VALID_PERMISSIONS]
+    if unknown:
+        raise ValueError(f"Unknown permission(s): {unknown}")
+
     async def _dependency(request: Request) -> None:
-        granted = effective_permissions_for_request(request)
+        # A request signed by the API layer carries no SSO user; it gets the
+        # service permission ceiling instead (VND-02 / VND-04).
+        try:
+            from Dashboard.internal_auth import SERVICE_PERMISSIONS, is_signed_service_request
+        except ImportError:
+            from internal_auth import SERVICE_PERMISSIONS, is_signed_service_request
+        if await is_signed_service_request(request):
+            granted: Set[str] = set(SERVICE_PERMISSIONS)
+        else:
+            granted = effective_permissions_for_request(request)
         missing = [p for p in required if p not in granted]
         if missing:
             raise HTTPException(
@@ -224,7 +237,47 @@ def require_permission(*required: str):
                 detail="Insufficient permissions",
             )
 
+    # Marker read by assert_all_routes_guarded() (VND-04).
+    _dependency.__vendiant_route_guard__ = ("permission", tuple(required))  # type: ignore[attr-defined]
     return _dependency
+
+
+def mark_route_guard(dependency: Any, kind: str) -> Any:
+    """Tag a non-permission auth dependency (e.g. an HMAC check) as a route guard."""
+    dependency.__vendiant_route_guard__ = (kind, ())
+    return dependency
+
+
+def _dependant_has_guard(dependant: Any) -> bool:
+    if getattr(getattr(dependant, "call", None), "__vendiant_route_guard__", None):
+        return True
+    return any(_dependant_has_guard(sub) for sub in getattr(dependant, "dependencies", []))
+
+
+def assert_all_routes_guarded(app: Any, allow_unguarded: Set[str]) -> None:
+    """
+    Fail at startup if any API route has no permission (or other auth) dependency.
+
+    Routes defined straight on the app object once skipped the permission system
+    entirely (VND-04); this keeps a new route from silently doing the same.
+    ``allow_unguarded`` holds "METHOD /path" entries that are deliberately open.
+    """
+    from fastapi.routing import APIRoute
+
+    unguarded: List[str] = []
+    for route in app.routes:
+        if not isinstance(route, APIRoute):
+            continue
+        for method in sorted(route.methods or []):
+            key = f"{method} {route.path}"
+            if key in allow_unguarded or method in ("HEAD", "OPTIONS"):
+                continue
+            if not _dependant_has_guard(route.dependant):
+                unguarded.append(key)
+    if unguarded:
+        raise RuntimeError(
+            "Routes without a permission dependency: " + ", ".join(sorted(unguarded))
+        )
 
 
 def _default_role_slug_for(role: str) -> str:

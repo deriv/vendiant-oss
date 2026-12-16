@@ -23,6 +23,10 @@ try:
     from Dashboard.effective_permissions import require_permission
 except ImportError:
     from effective_permissions import require_permission
+try:
+    from Dashboard.input_validation import vendor_name_error
+except ImportError:
+    from input_validation import vendor_name_error
 
 require_view_vendors = require_permission("view_vendors")
 require_manage_vendors = require_permission("view_vendors", "manage_vendors")
@@ -223,6 +227,9 @@ async def update_vendor_details(
                 status_code=400,
                 detail='Vendor name is required'
             )
+        name_error = vendor_name_error(vendor_name)
+        if name_error:
+            raise HTTPException(status_code=400, detail=name_error)
         
         if not domain:
             logging.warning("Domain is missing")

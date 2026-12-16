@@ -6,6 +6,13 @@ OPTIMIZED FOR FAST EXECUTION
 """
 
 import requests
+import os
+import sys
+
+_DASHBOARD_DIR = os.path.join(os.environ.get("VENDIANT_APP_ROOT", "/app"), "Dashboard")
+if _DASHBOARD_DIR not in sys.path:
+    sys.path.append(_DASHBOARD_DIR)
+from target_guard import safe_get  # noqa: E402
 import socket
 import ssl
 import subprocess
@@ -134,7 +141,7 @@ class EnhancedSecurityChecker:
         try:
             # Test HTTP request
             http_url = f"http://{domain}"
-            response = requests.get(http_url, allow_redirects=True, timeout=self.timeout)
+            response = safe_get(http_url, allow_redirects=True, timeout=self.timeout)
             
             # Check if final URL is HTTPS
             final_url = response.url
@@ -368,7 +375,7 @@ class EnhancedSecurityChecker:
         """Check if HTTP Strict Transport Security (HSTS) is properly enforced."""
         logger.info(f"Checking HSTS enforcement for {domain}")
         try:
-            response = requests.get(f"https://{domain}", timeout=self.timeout)
+            response = safe_get(f"https://{domain}", timeout=self.timeout)
             hsts_header = response.headers.get('Strict-Transport-Security', '')
             
             if not hsts_header:

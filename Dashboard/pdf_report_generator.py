@@ -7,6 +7,7 @@ with modern styling. Branding is configurable through REPORT_BRAND_NAME,
 REPORT_BRAND_COLOR and REPORT_LOGO_PATH.
 """
 
+from xml.sax.saxutils import escape as xml_escape
 import logging
 from io import BytesIO
 import datetime
@@ -33,12 +34,25 @@ BRAND_COLOR = os.getenv('REPORT_BRAND_COLOR', '#2563EB')
 BRAND_LOGO_PATH = os.getenv('REPORT_LOGO_PATH', '')
 
 
+def pdf_text(value):
+    """
+    Escape a stored or external value for a ReportLab Paragraph (VND-09).
+
+    Paragraph text is parsed as markup, so an unescaped vendor name, issue
+    title or news headline containing <link>, <font> or <img> tags would render
+    as live formatting or links in a report other users download.
+    """
+    if value is None:
+        return ''
+    return xml_escape(str(value))
+
+
 def escape_domain_for_pdf(domain):
     """Escape domain text to prevent ReportLab from auto-converting it to a clickable link"""
     if not domain:
         return domain
     # Strip "www." prefix to prevent URL auto-detection
-    domain = domain.strip()
+    domain = pdf_text(domain).strip()
     if domain.lower().startswith('www.'):
         domain = domain[4:]  # Remove "www." prefix
     
@@ -264,7 +278,7 @@ def generate_pdf_report(report_data):
         story.append(Paragraph("Vendor Risk Assessment Report", subtitle_style))
         story.append(Spacer(1, 0.05*inch))
         story.append(HRFlowable(width="30%", thickness=2, color=colors.HexColor(BRAND_COLOR), spaceBefore=5, spaceAfter=10, hAlign='CENTER'))
-        story.append(Paragraph(f"Security Analysis: {report_data['vendor']['name']}", subtitle_style))
+        story.append(Paragraph(f"Security Analysis: {pdf_text(report_data['vendor']['name'])}", subtitle_style))
         story.append(Spacer(1, 0.15*inch))
         
         # Modern Vendor Information Section with High-Quality Logo
@@ -356,9 +370,9 @@ def generate_pdf_report(report_data):
             # Create compact layout with logo, vendor info, and metrics all in one row - SMALLER sizes
             vendor_data = [
                 [logo_element, 
-                 Paragraph(f"<font size=8 color='#9CA3AF'>VENDOR NAME</font><br/><font size=10><b>{report_data['vendor']['name']}</b></font>", value_style),
+                 Paragraph(f"<font size=8 color='#9CA3AF'>VENDOR NAME</font><br/><font size=10><b>{pdf_text(report_data['vendor']['name'])}</b></font>", value_style),
                  Paragraph(f"<font size=8 color='#9CA3AF'>DOMAIN</font><br/><font size=9><b>{escape_domain_for_pdf(report_data['domain'])}</b></font>", info_style),
-                 Paragraph(f"<font size=8 color='#9CA3AF'>REPORT DATE</font><br/><font size=9><b>{report_data['generated_at']}</b></font>", info_style),
+                 Paragraph(f"<font size=8 color='#9CA3AF'>REPORT DATE</font><br/><font size=9><b>{pdf_text(report_data['generated_at'])}</b></font>", info_style),
                  Paragraph(f"<font size=8 color='#9CA3AF'>TOTAL VULNERABILITIES</font><br/><font size=11><b>{total_vulnerabilities}</b></font>", info_style),
                  Paragraph(f"<font size=8 color='#9CA3AF'>SECURITY CATEGORIES</font><br/><font size=11><b>{categories_with_issues}</b></font>", info_style),
                  Paragraph(f"<font size=8 color='#9CA3AF'>ACTIVE DOMAINS</font><br/><font size=11><b>{active_domains_count}</b></font>", info_style)]
@@ -380,7 +394,7 @@ def generate_pdf_report(report_data):
             logging.error(f"Error creating vendor section: {e}")
             # Simple fallback
             vendor_data = [
-                [Paragraph(f"<b>{report_data['vendor']['name']}</b> | {escape_domain_for_pdf(report_data['domain'])} | {report_data['generated_at']}", normal_style)]
+                [Paragraph(f"<b>{pdf_text(report_data['vendor']['name'])}</b> | {escape_domain_for_pdf(report_data['domain'])} | {pdf_text(report_data['generated_at'])}", normal_style)]
             ]
             vendor_table = Table(vendor_data, colWidths=[5.5*inch])
             vendor_table.setStyle(TableStyle([
@@ -879,7 +893,7 @@ def generate_pdf_report(report_data):
                 if vendor_overview:
                     # Convert **text** to bold HTML with Helvetica-Bold
                     import re
-                    vendor_overview_formatted = re.sub(r'\*\*(.*?)\*\*', r'<b><font face="Helvetica-Bold">\1</font></b>', vendor_overview)
+                    vendor_overview_formatted = re.sub(r'\*\*(.*?)\*\*', r'<b><font face="Helvetica-Bold">\1</font></b>', pdf_text(vendor_overview))
                     vendor_section = [
                         Paragraph("AI-Powered Vendor Overview", subheading_style),
                         Paragraph(vendor_overview_formatted, normal_style),
@@ -890,7 +904,7 @@ def generate_pdf_report(report_data):
                 if security_posture:
                     # Convert **text** to bold HTML with Helvetica-Bold
                     import re
-                    security_posture_formatted = re.sub(r'\*\*(.*?)\*\*', r'<b><font face="Helvetica-Bold">\1</font></b>', security_posture)
+                    security_posture_formatted = re.sub(r'\*\*(.*?)\*\*', r'<b><font face="Helvetica-Bold">\1</font></b>', pdf_text(security_posture))
                     security_section = [
                         Paragraph("Security Posture Analysis", subheading_style),
                         Paragraph(security_posture_formatted, normal_style),
@@ -905,7 +919,7 @@ def generate_pdf_report(report_data):
                     # Create simple numbered list without boxes, with bold formatting
                     import re
                     for i, step in enumerate(next_steps[:6], 1):
-                        step_formatted = re.sub(r'\*\*(.*?)\*\*', r'<b><font face="Helvetica-Bold">\1</font></b>', step)
+                        step_formatted = re.sub(r'\*\*(.*?)\*\*', r'<b><font face="Helvetica-Bold">\1</font></b>', pdf_text(step))
                         next_steps_content.append(Paragraph(f"<b>{i}.</b> {step_formatted}", normal_style))
                     
                     next_steps_content.append(Spacer(1, 0.1*inch))
@@ -955,7 +969,7 @@ def generate_pdf_report(report_data):
                     categories_included += 1
                     
                     # Create category header - keep with first severity section
-                    category_header = Paragraph(f"{category} Security Analysis", subheading_style)
+                    category_header = Paragraph(f"{pdf_text(category)} Security Analysis", subheading_style)
                     
                     if vulnerabilities:
                         # Group by severity
@@ -1058,9 +1072,9 @@ def generate_pdf_report(report_data):
                                     
                                     # Create row for each vulnerability
                                     vuln_row = [[
-                                        Paragraph(f"<b>{title}</b>", risk_title_style),
+                                        Paragraph(f"<b>{pdf_text(title)}</b>", risk_title_style),
                                         Paragraph(f"{escape_domain_for_pdf(subdomain)}", content_text_style),
-                                        Paragraph(desc, content_text_style)
+                                        Paragraph(pdf_text(desc), content_text_style)
                                     ]]
                                     
                                     # Match header column widths with same left padding
@@ -1177,13 +1191,13 @@ def generate_pdf_report(report_data):
                 severity_text = f"{severity_icon}"
                 
                 # Create summary with title and description
-                summary_text = f"<b>{title}</b><br/><br/>{description[:200]}..." if len(description) > 200 else f"<b>{title}</b><br/><br/>{description}"
+                summary_text = f"<b>{pdf_text(title)}</b><br/><br/>{pdf_text(description[:200])}..." if len(description) > 200 else f"<b>{pdf_text(title)}</b><br/><br/>{pdf_text(description)}"
                 
                 # Format tags
                 if isinstance(tags, list):
-                    tags_text = tags[0] if tags else 'Incident'
+                    tags_text = pdf_text(tags[0]) if tags else 'Incident'
                 else:
-                    tags_text = str(tags)
+                    tags_text = pdf_text(tags)
                 
                 incidents_data.append([
                     Paragraph(date, ParagraphStyle('DateText', parent=normal_style, fontSize=9, textColor=colors.HexColor('#374151'))),
@@ -1259,7 +1273,7 @@ def generate_pdf_report(report_data):
                     
                     row_data = [[
                         Paragraph(date, ParagraphStyle('NewsDate', parent=normal_style, fontSize=9, textColor=colors.HexColor('#6B7280'))),
-                        Paragraph(f"<b>{title}</b>", ParagraphStyle('NewsTitle', parent=normal_style, fontSize=9, textColor=colors.HexColor('#1F2937')))
+                        Paragraph(f"<b>{pdf_text(title)}</b>", ParagraphStyle('NewsTitle', parent=normal_style, fontSize=9, textColor=colors.HexColor('#1F2937')))
                     ]]
                     
                     news_row_table = Table(row_data, colWidths=[0.9*inch, 5.9*inch])

@@ -176,7 +176,7 @@ CREATE TABLE public.api_credentials (
     last_accessed timestamp without time zone,
     expires_at timestamp without time zone,
     created_by character varying(255),
-    config jsonb DEFAULT '{}'::jsonb,
+    finegrained_scopes jsonb,
     group_name character varying(120) DEFAULT 'read_only'::character varying NOT NULL,
     assigned_at timestamp without time zone DEFAULT CURRENT_TIMESTAMP,
     assigned_by character varying(255),

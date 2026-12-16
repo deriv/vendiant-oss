@@ -368,7 +368,15 @@ async def cache_request_body_middleware(request: Request, call_next):
     Read and cache the request body, then replay it so downstream route
     handlers can still parse it (consuming the ASGI receive stream would
     otherwise leave FastAPI with an empty body).
+
+    Webhook routes are skipped: they authenticate from headers first and then
+    read the body themselves with a size cap. Reading it here would let an
+    unauthenticated caller make this process buffer the whole body (VND-16).
     """
+    if request.url.path.startswith("/vendiant/webhooks/"):
+        request.state.request_body = None
+        return await call_next(request)
+
     body_bytes = await request.body()
 
     # Replay the body for downstream consumers

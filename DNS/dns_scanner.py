@@ -26,6 +26,7 @@ _CUSTOM_INTEGRATIONS_DIR = os.path.join(_APP_ROOT, "custom_integrations")
 if _DASHBOARD_DIR not in sys.path:
     sys.path.append(_DASHBOARD_DIR)
 from unified_scoring_config import get_severity_weights, calculate_scan_score
+from target_guard import safe_get
 import whois
 import concurrent.futures
 
@@ -267,7 +268,8 @@ class DNSSecurityScanner:
     def _check_single_subdomain_takeover(self, subdomain: str) -> bool:
         """Check if a single subdomain is vulnerable to takeover."""
         try:
-            response = requests.get(f"http://{subdomain}", 
+            # safe_get refuses non-public targets on every hop (VND-03).
+            response = safe_get(f"http://{subdomain}", 
                                   timeout=config.NETWORK_TIMEOUT, 
                                   allow_redirects=True)
             content = response.text.lower()

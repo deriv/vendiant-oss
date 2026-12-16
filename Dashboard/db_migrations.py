@@ -274,8 +274,48 @@ def ensure_vendor_scan_cursor() -> bool:
         return False
 
 
+def ensure_api_credentials_finegrained_scopes() -> bool:
+    """Apply Postgress/migrations/001 on installs that still have api_credentials.config.
+
+    The API-key code reads api_credentials.finegrained_scopes. Older init
+    schemas created the column as ``config`` and migration 001 (which renames
+    it) was never run at startup, so key creation failed on a fresh install
+    (VND-07). Idempotent: does nothing once the column has been renamed.
+    """
+    try:
+        with DatabaseConnection() as db:
+            db.execute_insert(
+                """
+                DO $$
+                BEGIN
+                    IF EXISTS (
+                        SELECT 1 FROM information_schema.columns
+                        WHERE table_schema = current_schema()
+                          AND table_name = 'api_credentials' AND column_name = 'config'
+                    ) AND NOT EXISTS (
+                        SELECT 1 FROM information_schema.columns
+                        WHERE table_schema = current_schema()
+                          AND table_name = 'api_credentials' AND column_name = 'finegrained_scopes'
+                    ) THEN
+                        ALTER TABLE api_credentials RENAME COLUMN config TO finegrained_scopes;
+                        ALTER TABLE api_credentials ALTER COLUMN finegrained_scopes SET DEFAULT NULL;
+                        UPDATE api_credentials SET finegrained_scopes = NULL
+                        WHERE finegrained_scopes = '{}'::jsonb;
+                    END IF;
+                END
+                $$;
+                """
+            )
+        logger.info("api_credentials.finegrained_scopes ensured")
+        return True
+    except Exception as exc:
+        logger.error("ensure_api_credentials_finegrained_scopes failed: %s", exc)
+        return False
+
+
 def apply_pending_migrations() -> None:
     """Run all auto migrations. Called from FastAPI startup on every deploy."""
     ensure_dashboard_user_permissions()
     ensure_dashboard_roles()
     ensure_vendor_scan_cursor()
+    ensure_api_credentials_finegrained_scopes()

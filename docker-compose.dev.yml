@@ -26,3 +26,10 @@ services:
     # Drop the production log volumes: next dev hangs at "Starting..." when
     # volumes are mounted inside its project directory.
     volumes: !reset []
+
+  # Mock auth signs every request in as an admin, so the dev stack is
+  # published on loopback only (VND-13). The base file publishes 8081 on
+  # every interface.
+  nginx:
+    ports: !override
+      - "127.0.0.1:8081:80"

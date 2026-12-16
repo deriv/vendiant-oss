@@ -11,6 +11,8 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import quote
 
+from utils.internal_signing import apply_signature
+
 
 class BackendAPIError(Exception):
     """Raised when the backend returns a known HTTP error. Preserves status code and message."""
@@ -50,7 +52,19 @@ class BackendClient:
         try:
             # Use longer timeout for data-heavy endpoints
             timeout = kwargs.pop('timeout', 60)  # Default 60 seconds
-            response = self.session.request(method, url, timeout=timeout, **kwargs)
+            # Every backend call is signed so the backend can tell it apart
+            # from an unauthenticated caller on the network (VND-02).
+            prepared = self.session.prepare_request(requests.Request(
+                method,
+                url,
+                params=kwargs.pop('params', None),
+                data=kwargs.pop('data', None),
+                json=kwargs.pop('json', None),
+                headers=kwargs.pop('headers', None),
+                files=kwargs.pop('files', None),
+            ))
+            apply_signature(prepared)
+            response = self.session.send(prepared, timeout=timeout, **kwargs)
             response.raise_for_status()
             return response
         except requests.exceptions.RequestException as e:

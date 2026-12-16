@@ -9,18 +9,57 @@ import {
 } from './lib/auth-config';
 import { isMockAuthEnabled } from './lib/auth-mode';
 
-/** Paths that bypass SSO JWT verification entirely */
+/** Path prefixes that bypass SSO JWT verification (static assets only). */
 const PUBLIC_PREFIXES = [
   '/_next/static',
   '/_next/image',
   '/favicon',
   '/public/',
-  '/unauthorized',
-  '/api/health',
 ];
 
+/**
+ * Paths that bypass SSO JWT verification, matched exactly. A prefix match on
+ * /api/health let /api/health/..%2fadmin%2froles skip auth and reach the
+ * catch-all proxy (VND-01).
+ */
+const PUBLIC_EXACT_PATHS = new Set(['/unauthorized', '/api/health']);
+
 function isPublicPath(pathname: string): boolean {
-  return PUBLIC_PREFIXES.some((prefix) => pathname.startsWith(prefix));
+  return (
+    PUBLIC_EXACT_PATHS.has(pathname) ||
+    PUBLIC_PREFIXES.some((prefix) => pathname.startsWith(prefix))
+  );
+}
+
+/**
+ * True when the raw request path carries a dot segment or an encoded
+ * separator or dot. No legitimate route needs these, and they are how a path
+ * escapes its prefix once a downstream fetch() decodes and normalises it.
+ */
+function hasTraversal(rawUrl: string): boolean {
+  let rawPath: string;
+  try {
+    rawPath = new URL(rawUrl).pathname;
+  } catch {
+    return true;
+  }
+  if (/%(2f|5c|2e)/i.test(rawPath) || rawPath.includes('\\')) {
+    return true;
+  }
+  return rawPath.split('/').some((segment) => segment === '.' || segment === '..');
+}
+
+/** Drop every client-supplied identity header; only middleware may set them. */
+function stripIdentityHeaders(headers: Headers): void {
+  const names: string[] = [];
+  headers.forEach((_value, name) => {
+    if (name.toLowerCase().startsWith('x-user-')) {
+      names.push(name);
+    }
+  });
+  for (const name of names) {
+    headers.delete(name);
+  }
 }
 
 /** Admin-only protected routes */
@@ -30,6 +69,7 @@ const ADMIN_ONLY_ROUTES = [
   '/users',
   '/api/admin',
   '/api/audit-logs',
+  '/api/api-audit-logs',
   '/api/api-keys',
 ];
 
@@ -102,7 +142,10 @@ export async function middleware(request: NextRequest): Promise<NextResponse> {
 
   // Request headers every downstream handler sees; the client cannot supply
   // its own x-nonce because it is overwritten here.
+  // x-user-* headers are removed on every branch so a client can never supply
+  // its own identity, public paths included (VND-01).
   const baseHeaders = new Headers(request.headers);
+  stripIdentityHeaders(baseHeaders);
   baseHeaders.set('x-nonce', nonce);
   baseHeaders.set('Content-Security-Policy', csp);
 
@@ -111,6 +154,10 @@ export async function middleware(request: NextRequest): Promise<NextResponse> {
     response.headers.set('Content-Security-Policy', csp);
     return response;
   };
+
+  if (hasTraversal(request.url)) {
+    return NextResponse.json({ error: 'Bad request' }, { status: 400 });
+  }
 
   const { pathname } = request.nextUrl;
 

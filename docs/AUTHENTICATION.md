@@ -99,3 +99,8 @@ Mock auth only applies when `ENABLE_MOCK_AUTH=true`, `NODE_ENV` is not
 `production` and `SSO_JWKS_URL` is empty. The production image is built with
 `NODE_ENV=production`, so it can never run with mock auth, whatever `.env`
 says.
+
+Because mock auth has no authentication at all, the development setups listen
+on loopback only: `npm run dev` binds `127.0.0.1`, and
+`docker-compose.dev.yml` publishes nginx on `127.0.0.1:8081`. Do not change
+either to a reachable address while `ENABLE_MOCK_AUTH=true`.

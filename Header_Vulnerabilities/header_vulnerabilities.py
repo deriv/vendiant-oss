@@ -1,10 +1,7 @@
 import requests, time, os
 import logging
 import sys
-import urllib3
 
-# Suppress SSL warnings since we're skipping verification for compatibility
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 _APP_ROOT = os.environ.get("VENDIANT_APP_ROOT", "/app")
 _DASHBOARD_DIR = os.path.join(_APP_ROOT, "Dashboard")
@@ -14,6 +11,7 @@ _CUSTOM_INTEGRATIONS_DIR = os.path.join(_APP_ROOT, "custom_integrations")
 if _DASHBOARD_DIR not in sys.path:
     sys.path.insert(0, _DASHBOARD_DIR)
 from unified_scoring_config import get_severity_weights, calculate_scan_score
+from target_guard import UnsafeTargetError, safe_get
 
 # Configure logging
 # Add custom integrations path for logger
@@ -53,15 +51,21 @@ def get_http_headers(domain):
     for url in urls:
         try:
             # Increase timeout and add better error handling
-            r = requests.get(
-                url, 
-                headers={'User-Agent': USER_AGENT}, 
+            # safe_get refuses non-public targets and re-checks each redirect
+            # (VND-03). Certificates are verified (VND-10): a site with an
+            # invalid certificate falls through to plain HTTP below, and the
+            # SSL error is logged rather than silently ignored.
+            r = safe_get(
+                url,
+                headers={'User-Agent': USER_AGENT},
                 timeout=(10, 15),  # (connect_timeout, read_timeout)
                 allow_redirects=True,
-                verify=False  # Skip SSL verification to avoid certificate issues
             )
             logger.info(f"Successfully retrieved headers from {url}")
             return r
+        except UnsafeTargetError as e:
+            logger.warning(f"Refusing to fetch headers from {url}: {e}")
+            return None
         except requests.exceptions.Timeout as e:
             logger.warning(f"Timeout retrieving headers from {url}: {e}")
             continue

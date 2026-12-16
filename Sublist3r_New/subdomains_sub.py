@@ -7,8 +7,6 @@ import json
 import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import logging
-import urllib3
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 import time
 
 _APP_ROOT = os.environ.get("VENDIANT_APP_ROOT", "/app")
@@ -19,6 +17,11 @@ _CUSTOM_INTEGRATIONS_DIR = os.path.join(_APP_ROOT, "custom_integrations")
 if _CUSTOM_INTEGRATIONS_DIR not in sys.path:
     sys.path.append(_CUSTOM_INTEGRATIONS_DIR)
 from logger_config import setup_logger
+
+_DASHBOARD_DIR = os.path.join(_APP_ROOT, "Dashboard")
+if _DASHBOARD_DIR not in sys.path:
+    sys.path.append(_DASHBOARD_DIR)
+from target_guard import UnsafeTargetError, safe_get
 
 # Configure logging using custom logger
 logger = setup_logger()
@@ -342,10 +345,12 @@ def is_http_alive(subdomain):
     # Check HTTPS first (more common)
     for protocol in ['https', 'http']:
         try:
-            r = requests.get(f"{protocol}://{subdomain}", timeout=15, verify=False, allow_redirects=True)
+            # Non-public targets are refused (VND-03) and certificates are
+            # verified (VND-10); an HTTPS failure falls back to plain HTTP.
+            r = safe_get(f"{protocol}://{subdomain}", timeout=15, allow_redirects=True)
             if r.status_code < 500:
                 return subdomain
-        except requests.RequestException:
+        except (requests.RequestException, UnsafeTargetError):
             continue
     return None
 

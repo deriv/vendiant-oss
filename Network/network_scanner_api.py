@@ -37,6 +37,7 @@ _CUSTOM_INTEGRATIONS_DIR = os.path.join(_APP_ROOT, "custom_integrations")
 if _DASHBOARD_DIR not in sys.path:
     sys.path.insert(0, _DASHBOARD_DIR)
 from unified_scoring_config import get_severity_weights, calculate_scan_score
+from target_guard import UnsafeTargetError, resolve_public_ipv4
 from scan_health_notifier import notify_external_api_failure
 
 # Add custom integrations path for logger
@@ -207,8 +208,14 @@ def scan_subdomain_ports(subdomain, provider=None):
     if provider is None:
         provider = get_provider()
 
-    # First resolve the subdomain to an IP address
-    ip_address = resolve_domain_to_ip(subdomain)
+    # Resolve the subdomain and refuse loopback, private, link-local and other
+    # non-public addresses before any port is touched (VND-03). The provider
+    # connects to this exact address, so the check cannot be raced by DNS.
+    try:
+        ip_address = resolve_public_ipv4(subdomain)
+    except UnsafeTargetError as exc:
+        logger.warning(f"Refusing network scan of {subdomain}: {exc}")
+        return _empty_result(subdomain, None, str(exc))
     if not ip_address:
         return _empty_result(subdomain, None, 'Could not resolve domain to IP address')
 

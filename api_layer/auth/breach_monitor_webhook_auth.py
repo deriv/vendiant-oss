@@ -8,6 +8,7 @@ are accepted (``X-API-Key`` or ``Authorization: Bearer vnd_...``).
 from __future__ import annotations
 
 import hashlib
+import hmac
 import logging
 import secrets
 import threading
@@ -50,14 +51,12 @@ _webhook_key_cache_lock = threading.Lock()
 
 
 def _cache_digest(api_key: str) -> str:
-    # Derive a deterministic cache index from the API key using a
-    # computationally expensive KDF to avoid fast-hash usage on sensitive data.
-    return hashlib.pbkdf2_hmac(
-        "sha256",
-        api_key.encode("utf-8"),
-        _CACHE_PEPPER,
-        600_000,
-    ).hex()
+    # Cache index only: HMAC-SHA256 keyed with a random per-process pepper.
+    # This is not password storage -- the key is still verified with Argon2id
+    # in validate_api_key() -- so a slow KDF here bought nothing and made every
+    # unauthenticated request with any X-API-Key pay ~60 ms of CPU (VND-17).
+    # API keys are high-entropy random tokens, so a fast keyed hash is safe.
+    return hmac.new(_CACHE_PEPPER, api_key.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
 def _cache_get(digest: str) -> Optional[bool]:
@@ -159,19 +158,43 @@ def _extract_api_key_from_request(request: Request) -> Optional[str]:
     return None
 
 
-def verify_breach_monitor_webhook_request(request: Request, body: bytes) -> JSONResponse | None:
+def body_too_large_response() -> JSONResponse:
+    return webhook_json_response(
+        status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+        status_label="error",
+        message="Request body too large",
+    )
+
+
+def declared_body_too_large(request: Request) -> bool:
+    """True when Content-Length is present and over the limit (checked before reading)."""
+    raw = request.headers.get("content-length")
+    if not raw:
+        return False
+    try:
+        return int(raw) > BREACH_MONITOR_WEBHOOK_MAX_BODY_BYTES
+    except ValueError:
+        return True
+
+
+async def read_body_capped(request: Request) -> Optional[bytes]:
+    """Read the body, stopping as soon as it exceeds the limit. None means too large."""
+    chunks = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > BREACH_MONITOR_WEBHOOK_MAX_BODY_BYTES:
+            return None
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def verify_breach_monitor_webhook_auth(request: Request) -> JSONResponse | None:
     """
-    Validate webhook auth and body size.
+    Validate webhook auth from headers only, before any body is read (VND-16).
 
     Returns a JSONResponse on failure, or None when the request may proceed.
     """
-    if len(body) > BREACH_MONITOR_WEBHOOK_MAX_BODY_BYTES:
-        return webhook_json_response(
-            status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            status_label="error",
-            message="Request body too large",
-        )
-
     api_key = _extract_api_key_from_request(request)
     if api_key and _validate_webhook_api_key(api_key):
         return None

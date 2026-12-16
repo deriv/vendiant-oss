@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException, Request, Query, Body
+from fastapi import APIRouter, HTTPException, Request, Query, Body, Depends
 from typing import Optional, Dict, Any, List
 import logging
 import time
@@ -22,7 +22,16 @@ from db_service import get_vendors_from_database
 
 router = APIRouter()
 
-@router.get('/api/dashboard/vendors-with-scores')
+try:
+    from Dashboard.effective_permissions import require_permission
+except ImportError:
+    from effective_permissions import require_permission
+
+# Dashboard cards summarise vendor data (VND-04).
+require_view_vendors = require_permission("view_vendors")
+require_view_vendor_reports = require_permission("view_vendors", "view_vendor_reports")
+
+@router.get('/api/dashboard/vendors-with-scores', dependencies=[Depends(require_view_vendors)])
 async def get_vendors_with_scores():
     """Get all vendors with their scores for the dashboard card"""
     try:
@@ -54,7 +63,7 @@ async def get_vendors_with_scores():
         logger.error(f"Error getting vendors with scores: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-@router.get('/api/dashboard/subdomains-by-vendor')
+@router.get('/api/dashboard/subdomains-by-vendor', dependencies=[Depends(require_view_vendors)])
 async def get_subdomains_by_vendor():
     """Get all subdomains grouped by vendor for the dashboard card"""
     try:
@@ -97,7 +106,7 @@ async def get_subdomains_by_vendor():
         logger.error(f"Error getting subdomains by vendor: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-@router.get('/api/dashboard/vulnerabilities-by-vendor')
+@router.get('/api/dashboard/vulnerabilities-by-vendor', dependencies=[Depends(require_view_vendor_reports)])
 async def get_vulnerabilities_by_vendor():
     """Get all vulnerabilities grouped by vendor for the dashboard card"""
     try:
@@ -151,7 +160,7 @@ async def get_vulnerabilities_by_vendor():
         logger.error(f"Error getting vulnerabilities by vendor: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-@router.get('/api/dashboard/high-risk-by-vendor')
+@router.get('/api/dashboard/high-risk-by-vendor', dependencies=[Depends(require_view_vendor_reports)])
 async def get_high_risk_by_vendor():
     """Get high-risk issues (Critical and High severity) grouped by vendor for the dashboard card"""
     try:
