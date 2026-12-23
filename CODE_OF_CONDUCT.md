@@ -50,9 +50,8 @@ an individual is officially representing the community in public spaces.
 ## Enforcement
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
-reported to **security@deriv.com** or via a [GitHub private security
-advisory](https://github.com/deriv-com/vendiant-oss/security/advisories/new) on this
-repository. All complaints will be reviewed and investigated promptly and fairly.
+reported to [opensource-conduct@deriv.com](mailto:opensource-conduct@deriv.com).
+All complaints will be reviewed and investigated promptly and fairly.
 
 ## Attribution
 
